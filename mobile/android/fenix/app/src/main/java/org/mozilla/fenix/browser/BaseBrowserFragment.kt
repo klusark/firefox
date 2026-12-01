@@ -2208,7 +2208,10 @@ abstract class BaseBrowserFragment :
     @CallSuper
     override fun onPause() {
         super.onPause()
-        view?.hideKeyboard()
+        // Keep the keyboard when the app is only backgrounded so the system can restore it.
+        if (isRemoving || activity?.isFinishing == true) {
+            view?.hideKeyboard()
+        }
     }
 
     override fun onStart() {

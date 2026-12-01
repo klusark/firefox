@@ -4,6 +4,8 @@ http://creativecommons.org/publicdomain/zero/1.0/ */
 package org.mozilla.geckoview.test
 
 import android.content.ClipDescription
+import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,11 +18,15 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
+import android.view.inputmethod.InputMethodManager
 import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.filters.MediumTest
 import androidx.test.platform.app.InstrumentationRegistry
 import org.hamcrest.Matchers.equalTo
+import org.hamcrest.Matchers.greaterThanOrEqualTo
 import org.hamcrest.Matchers.not
 import org.hamcrest.Matchers.notNullValue
 import org.junit.Assume.assumeThat
@@ -613,6 +619,184 @@ class TextInputDelegateTest : BaseSessionTest() {
                 equalTo(0),
             )
         }
+    }
+
+    @NullDelegate(Autofill.Delegate::class)
+    @Test
+    fun checkIsTextEditor() {
+        assumeThat("input only", id, equalTo("#input"))
+
+        activityRule.scenario.onActivity { activity ->
+            val view = activity.view
+            view.setSession(mainSession)
+            mainSession.textInput.view = view
+            view.requestFocus()
+
+            mainSession.loadTestPath(INPUTS_PATH)
+            mainSession.waitForPageStop()
+
+            assertThat("No editor is focused", view.onCheckIsTextEditor(), equalTo(false))
+
+            mainSession.evaluateJS("document.querySelector('#input').focus()")
+            UiThreadUtils.waitForCondition({ view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
+
+            mainSession.evaluateJS("document.querySelector('#input').blur()")
+            UiThreadUtils.waitForCondition({ !view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
+        }
+    }
+
+    // For bug 2036659
+    @NullDelegate(Autofill.Delegate::class)
+    @Test
+    fun restoreSoftInputAfterAppSwitch() {
+        assumeThat("input only", id, equalTo("#input"))
+        assumeThat(
+            "The system restores the soft input",
+            Build.VERSION.SDK_INT,
+            greaterThanOrEqualTo(Build.VERSION_CODES.TIRAMISU),
+        )
+
+        activityRule.scenario.onActivity { activity ->
+            val view = focusInputWithSoftInput(activity)
+            val softInputCalls = countSoftInputCalls()
+
+            goHomeAndReturn(view)
+
+            UiThreadUtils.waitForCondition(
+                { isSoftInputVisible(view) && view.onCheckIsTextEditor() && softInputCalls.shown >= 1 },
+                sessionRule.timeoutMillis,
+            )
+
+            // Make sure nothing hides the restored soft input afterwards.
+            val hiddenCount = softInputCalls.hidden
+            try {
+                UiThreadUtils.waitForCondition({ softInputCalls.hidden != hiddenCount }, 2000)
+            } catch (e: UiThreadUtils.TimeoutException) {}
+
+            assertThat("The soft input should stay visible", isSoftInputVisible(view), equalTo(true))
+            assertThat("The soft input should not be hidden", softInputCalls.hidden, equalTo(hiddenCount))
+        }
+    }
+
+    // For bug 2036659
+    @NullDelegate(Autofill.Delegate::class)
+    @Test
+    fun restoreSoftInputAfterStaleInputConnection() {
+        assumeThat("input only", id, equalTo("#input"))
+        assumeThat(
+            "The system restores the soft input",
+            Build.VERSION.SDK_INT,
+            greaterThanOrEqualTo(Build.VERSION_CODES.TIRAMISU),
+        )
+
+        activityRule.scenario.onActivity { activity ->
+            val view = focusInputWithSoftInput(activity)
+            // Delay restoring the editor's focus.
+            mainSession.evaluateJS(
+                """
+                document.addEventListener("visibilitychange", () => {
+                  if (!document.hidden) {
+                    const start = performance.now();
+                    while (performance.now() - start < 1000) {}
+                  }
+                });
+                """
+                    .trimIndent()
+            )
+            val softInputCalls = countSoftInputCalls()
+
+            goHomeAndReturn(view) {
+                // Hiding the window blurs the editor, which hides the soft input.
+                UiThreadUtils.waitForCondition({ softInputCalls.hidden != 0 }, sessionRule.timeoutMillis)
+            }
+            val hiddenCount = softInputCalls.hidden
+
+            // Some Android versions create an input connection again before Gecko restores the
+            // editor's focus.
+            view.onCreateInputConnection(EditorInfo())
+
+            UiThreadUtils.waitForCondition(
+                { view.onCheckIsTextEditor() && softInputCalls.shown >= 1 },
+                sessionRule.timeoutMillis,
+            )
+            assertThat("The soft input should not be hidden", softInputCalls.hidden, equalTo(hiddenCount))
+        }
+    }
+
+    // For bug 2036659
+    @NullDelegate(Autofill.Delegate::class)
+    @Test
+    fun noRestoreDismissedSoftInputAfterAppSwitch() {
+        assumeThat("input only", id, equalTo("#input"))
+
+        activityRule.scenario.onActivity { activity ->
+            val view = focusInputWithSoftInput(activity)
+            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(view.windowToken, 0)
+            UiThreadUtils.waitForCondition({ !isSoftInputVisible(view) }, sessionRule.timeoutMillis)
+            val softInputCalls = countSoftInputCalls()
+
+            goHomeAndReturn(view)
+
+            UiThreadUtils.waitForCondition({ view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
+            try {
+                UiThreadUtils.waitForCondition({ isSoftInputVisible(view) || softInputCalls.shown != 0 }, 2000)
+            } catch (e: UiThreadUtils.TimeoutException) {}
+
+            assertThat("The soft input should stay hidden", isSoftInputVisible(view), equalTo(false))
+            assertThat("The soft input should not be shown", softInputCalls.shown, equalTo(0))
+        }
+    }
+
+    private class SoftInputCalls {
+        var shown = 0
+        var hidden = 0
+    }
+
+    private fun countSoftInputCalls(): SoftInputCalls {
+        val calls = SoftInputCalls()
+        mainSession.delegateUntilTestEnd(
+            object : TextInputDelegate {
+                override fun showSoftInput(session: GeckoSession) {
+                    calls.shown++
+                }
+
+                override fun hideSoftInput(session: GeckoSession) {
+                    calls.hidden++
+                }
+            }
+        )
+        return calls
+    }
+
+    private fun isSoftInputVisible(view: View) =
+        ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) ?: false
+
+    private fun focusInputWithSoftInput(activity: GeckoViewTestActivity): View {
+        val view = activity.view
+        view.setSession(mainSession)
+        mainSession.textInput.view = view
+        view.requestFocus()
+
+        mainSession.loadTestPath(INPUTS_PATH)
+        mainSession.waitForPageStop()
+
+        mainSession.evaluateJS("document.querySelector('#input').focus()")
+        UiThreadUtils.waitForCondition({ view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
+
+        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(view, 0)
+        UiThreadUtils.waitForCondition({ isSoftInputVisible(view) }, sessionRule.timeoutMillis)
+        return view
+    }
+
+    private fun goHomeAndReturn(view: View, whileAway: () -> Unit = {}) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        sessionRule.simulatePressHome(context)
+        UiThreadUtils.waitForCondition({ view.windowVisibility != View.VISIBLE }, sessionRule.timeoutMillis)
+        whileAway()
+        sessionRule.requestActivityToForeground(context)
+        UiThreadUtils.waitForCondition({ view.hasWindowFocus() }, sessionRule.timeoutMillis)
     }
 
     private fun getText(ic: InputConnection) = ic.getExtractedText(ExtractedTextRequest(), 0)!!.text.toString()
