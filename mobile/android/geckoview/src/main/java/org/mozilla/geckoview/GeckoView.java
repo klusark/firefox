@@ -83,6 +83,7 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   private static final String LOGTAG = "GeckoView";
   private static final boolean DEBUG = false;
   private static final String KEYBOARD_WINDOW_INSETS_LISTENER = "KEYBOARD_WINDOW_INSETS_LISTENER";
+  private static final long RESTORE_EDITOR_FOCUS_TIMEOUT_MS = 1000;
   private final HashMap<String, androidx.core.view.OnApplyWindowInsetsListener>
       mWindowInsetsListeners =
           new HashMap<String, androidx.core.view.OnApplyWindowInsetsListener>();
@@ -106,6 +107,16 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   private @Nullable SurfaceViewWrapper mSurfaceWrapper;
 
   private boolean mIsResettingFocus;
+
+  // The session whose focused editor was blurred because the window was hidden. Until the window
+  // regains focus, this view reports itself as a text editor for it, even if the session is not
+  // attached yet, so the system restores the soft input before Gecko restores the editor's focus.
+  private WeakReference<GeckoSession> mSessionWithBlurredEditor = new WeakReference<>(null);
+
+  private boolean mSoftInputVisibleOnWindowFocusLoss;
+
+  private final Runnable mClearSessionWithBlurredEditor = this::clearSessionWithBlurredEditor;
+  private final Runnable mHideSoftInputIfEditorNotRestored = this::hideSoftInputIfEditorNotRestored;
 
   private boolean mAutofillEnabled = true;
 
@@ -548,6 +559,9 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
     }
 
     if (isFocused()) {
+      if (!hasWindowFocus()) {
+        rememberEditorBlurredByWindowHiding();
+      }
       mSession.setFocused(false);
     }
     mSession = null;
@@ -563,6 +577,8 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
           // The session that we own is being owned by some other object so we need to release it
           // here.
           releaseSession();
+          clearSessionWithBlurredEditor();
+          removeCallbacks(mHideSoftInputIfEditorNotRestored);
           // The session associated to this GeckoView is now invalid, but the app is not aware of
           // it. We cannot display this GeckoView until the app sets a session again (or releases
           // the poisoned session).
@@ -588,6 +604,10 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
     }
 
     releaseSession();
+
+    if (mSessionWithBlurredEditor.get() != session) {
+      clearSessionWithBlurredEditor();
+    }
 
     session.setOwner(mSessionOwner);
     mSession = session;
@@ -779,6 +799,9 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   public void onDetachedFromWindow() {
     super.onDetachedFromWindow();
 
+    clearSessionWithBlurredEditor();
+    removeCallbacks(mHideSoftInputIfEditorNotRestored);
+
     removeWindowInsetsListener(KEYBOARD_WINDOW_INSETS_LISTENER);
     if (mWindowInsetsListeners.isEmpty()) {
       detachWindowInsetsListener(getActivityFromContext(getContext()));
@@ -823,11 +846,32 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   public void onWindowFocusChanged(final boolean hasWindowFocus) {
     super.onWindowFocusChanged(hasWindowFocus);
 
+    if (!hasWindowFocus) {
+      removeCallbacks(mHideSoftInputIfEditorNotRestored);
+      final WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(this);
+      mSoftInputVisibleOnWindowFocusLoss =
+          insets != null && insets.isVisible(WindowInsetsCompat.Type.ime());
+      return;
+    }
+
     // Only call setFocus(true) when the window gains focus. Any focus loss could be temporary
     // (e.g. due to auto-fill popups) and we don't want to call setFocus(false) in those cases.
     // Instead, we call setFocus(false) in onWindowVisibilityChanged.
-    if (mSession != null && hasWindowFocus && isFocused()) {
+    if (mSession != null && isFocused()) {
       mSession.setFocused(true);
+    }
+
+    if (mSessionWithBlurredEditor.get() != null) {
+      // The system calls onCheckIsTextEditor() right after this returns.
+      post(mClearSessionWithBlurredEditor);
+      // Gecko may not restore the editor's focus, e.g. if the page navigated meanwhile.
+      postDelayed(mHideSoftInputIfEditorNotRestored, RESTORE_EDITOR_FOCUS_TIMEOUT_MS);
+    }
+  }
+
+  private void hideSoftInputIfEditorNotRestored() {
+    if (mSession != null) {
+      mSession.getTextInput().hideSoftInputIfEditorNotFocused();
     }
   }
 
@@ -837,8 +881,21 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
 
     // We can be reasonably sure that the focus loss is not temporary, so call setFocus(false).
     if (mSession != null && visibility != View.VISIBLE && !hasWindowFocus()) {
+      rememberEditorBlurredByWindowHiding();
       mSession.setFocused(false);
     }
+  }
+
+  private void rememberEditorBlurredByWindowHiding() {
+    if (mSoftInputVisibleOnWindowFocusLoss && mSession.getTextInput().isEditorFocused()) {
+      removeCallbacks(mClearSessionWithBlurredEditor);
+      mSessionWithBlurredEditor = new WeakReference<>(mSession);
+    }
+  }
+
+  private void clearSessionWithBlurredEditor() {
+    removeCallbacks(mClearSessionWithBlurredEditor);
+    mSessionWithBlurredEditor = new WeakReference<>(null);
   }
 
   @Override
@@ -896,6 +953,15 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   @Override
   public Handler getHandler() {
     return super.getHandler();
+  }
+
+  @Override
+  public boolean onCheckIsTextEditor() {
+    if (mSession != null) {
+      return mSession.getTextInput().isEditorFocused()
+          || mSession == mSessionWithBlurredEditor.get();
+    }
+    return mSessionWithBlurredEditor.get() != null;
   }
 
   @Override

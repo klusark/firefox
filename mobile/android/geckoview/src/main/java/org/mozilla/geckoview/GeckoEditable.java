@@ -2122,6 +2122,20 @@ import org.mozilla.geckoview.SessionTextInput.EditableListener.IMEState;
     toggleSoftInput(/* force */ false, state);
   }
 
+  /* package */ boolean isEditorFocused() {
+    return mFocusedChild != null
+        && mIMEState != SessionTextInput.EditableListener.IME_STATE_DISABLED;
+  }
+
+  /* package */ void hideSoftInputIfEditorNotFocused() {
+    mIcPostHandler.post(
+        () -> {
+          if (!isEditorFocused()) {
+            toggleSoftInput(/* force */ true, SessionTextInput.EditableListener.IME_STATE_DISABLED);
+          }
+        });
+  }
+
   /* package */ void toggleSoftInput(final boolean force, @IMEState final int state) {
     if (DEBUG) {
       final StringBuilder sb = new StringBuilder("toggleSoftInput(force=");
