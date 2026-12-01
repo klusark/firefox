@@ -15,6 +15,7 @@ import org.mozilla.fenix.R
 import org.mozilla.fenix.browser.SwipeGestureLayout
 import org.mozilla.fenix.browser.TabPreview
 import org.mozilla.fenix.components.toolbar.gestures.ToolbarHorizontalGesturesHandler
+import org.mozilla.fenix.ext.components
 
 /**
  * Adds swipe-to-switch-tabs support from the homepage.
@@ -61,6 +62,7 @@ class HomeSwipeIntegration(
                 tabPreview = tabPreview,
                 toolbarLayoutRect = { toolbarLayoutRect() ?: Rect() },
                 navBarLayoutRect = { navBarLayoutRect() },
+                appStore = activity.components.appStore,
                 store = store,
                 selectTabUseCase = selectTabUseCase,
                 onSwipeStarted = {},

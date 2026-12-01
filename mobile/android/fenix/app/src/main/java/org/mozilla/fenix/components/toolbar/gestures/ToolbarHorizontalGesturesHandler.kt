@@ -28,15 +28,16 @@ import mozilla.components.browser.state.store.BrowserStore
 import mozilla.components.feature.tabs.TabsUseCases
 import mozilla.components.support.ktx.android.content.pixelSizeFor
 import mozilla.components.support.ktx.android.view.getRectWithViewLocation
+import mozilla.components.support.ktx.android.view.hideKeyboard
 import mozilla.components.support.utils.ext.bottom
 import mozilla.components.support.utils.ext.getWindowInsets
-import mozilla.components.support.utils.ext.isKeyboardVisible
 import mozilla.components.support.utils.ext.mandatorySystemGestureInsets
 import mozilla.telemetry.glean.private.NoExtras
 import org.mozilla.fenix.GleanMetrics.Events
 import org.mozilla.fenix.R
 import org.mozilla.fenix.browser.SwipeGestureListener
 import org.mozilla.fenix.browser.TabPreview
+import org.mozilla.fenix.components.AppStore
 import org.mozilla.fenix.components.toolbar.gestures.ToolbarHorizontalGesturesHandler.Companion.GESTURE_FINISH_PERCENT
 import org.mozilla.fenix.ext.components
 import org.mozilla.fenix.ext.maxActiveTime
@@ -49,6 +50,7 @@ class ToolbarHorizontalGesturesHandler(
     private val tabPreview: TabPreview,
     private val toolbarLayoutRect: () -> Rect,
     private val navBarLayoutRect: () -> Rect? = { null },
+    private val appStore: AppStore,
     private val store: BrowserStore,
     private val selectTabUseCase: TabsUseCases.SelectTabUseCase,
     private val onSwipeStarted: () -> Unit,
@@ -88,7 +90,7 @@ class ToolbarHorizontalGesturesHandler(
 
         @Suppress("ComplexCondition")
         return if (
-            !activity.window.decorView.isKeyboardVisible() &&
+            !appStore.state.searchState.isSearchActive &&
                 start.isInToolbar() &&
                 abs(dx) > touchSlop &&
                 abs(dy) < abs(dx)
@@ -279,6 +281,7 @@ class ToolbarHorizontalGesturesHandler(
             .apply {
                 doOnEnd {
                     contentLayout.translationX = 0f
+                    contentLayout.hideKeyboard()
                     selectTabUseCase(tab.id)
                     onTabSwitched.invoke(tab)
 
