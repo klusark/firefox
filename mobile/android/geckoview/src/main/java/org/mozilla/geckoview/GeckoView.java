@@ -83,8 +83,6 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   private static final String LOGTAG = "GeckoView";
   private static final boolean DEBUG = false;
   private static final String KEYBOARD_WINDOW_INSETS_LISTENER = "KEYBOARD_WINDOW_INSETS_LISTENER";
-  private static final String SOFT_INPUT_VISIBILITY_INSETS_LISTENER =
-      "SOFT_INPUT_VISIBILITY_INSETS_LISTENER";
   private final HashMap<String, androidx.core.view.OnApplyWindowInsetsListener>
       mWindowInsetsListeners =
           new HashMap<String, androidx.core.view.OnApplyWindowInsetsListener>();
@@ -109,35 +107,7 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
 
   private boolean mIsResettingFocus;
 
-  // The session whose focused editor was blurred because the window was hidden. Until the window
-  // regains focus, this view reports itself as a text editor for it, even if the session is not
-  // attached yet, so the system restores the soft input before Gecko restores the editor's focus.
-  private WeakReference<GeckoSession> mSessionWithBlurredEditor = new WeakReference<>(null);
-
   private boolean mSoftInputVisibleOnWindowFocusLoss;
-
-  // The session that will show the soft input on its next toggle, unless the user acts first.
-  private WeakReference<GeckoSession> mSessionWithPendingSoftInput = new WeakReference<>(null);
-
-  private boolean mSoftInputVisible;
-
-  private final androidx.core.view.OnApplyWindowInsetsListener mSoftInputVisibilityListener =
-      (view, insets) -> {
-        final boolean visible = insets.isVisible(WindowInsetsCompat.Type.ime());
-        if (mSoftInputVisible && !visible) {
-          // E.g. the user dismissed the soft input.
-          cancelPendingSoftInput();
-        }
-        mSoftInputVisible = visible;
-        return insets;
-      };
-
-  private final Runnable mClearSessionWithBlurredEditor = this::clearSessionWithBlurredEditor;
-
-  // How long Gecko has to restore the editor's focus before the pending soft input is dropped.
-  private static final long PENDING_SOFT_INPUT_TIMEOUT_MS = 5000;
-
-  private final Runnable mCancelPendingSoftInput = this::cancelPendingSoftInput;
 
   private boolean mAutofillEnabled = true;
 
@@ -580,13 +550,7 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
     }
 
     if (isFocused()) {
-      if (!hasWindowFocus()) {
-        rememberEditorBlurredByWindowHiding();
-      }
       mSession.setFocused(false);
-    }
-    if (mSessionWithPendingSoftInput.get() == mSession) {
-      cancelPendingSoftInput();
     }
     mSession = null;
     mIsSessionPoisoned = false;
@@ -601,7 +565,6 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
           // The session that we own is being owned by some other object so we need to release it
           // here.
           releaseSession();
-          clearSessionWithBlurredEditor();
           // The session associated to this GeckoView is now invalid, but the app is not aware of
           // it. We cannot display this GeckoView until the app sets a session again (or releases
           // the poisoned session).
@@ -627,13 +590,6 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
     }
 
     releaseSession();
-
-    if (mSessionWithBlurredEditor.get() != session) {
-      clearSessionWithBlurredEditor();
-    }
-    if (mSessionWithPendingSoftInput.get() != session) {
-      cancelPendingSoftInput();
-    }
 
     session.setOwner(mSessionOwner);
     mSession = session;
@@ -817,7 +773,6 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
 
     // This needs to be called after the `super.onAttachedToWindow()`.
     addWindowInsetsListener(KEYBOARD_WINDOW_INSETS_LISTENER, mDisplay);
-    addWindowInsetsListener(SOFT_INPUT_VISIBILITY_INSETS_LISTENER, mSoftInputVisibilityListener);
     attachWindowInsetsListener(getActivityFromContext(getContext()));
     GeckoAppShell.setDisplayId(getDisplay().getDisplayId());
   }
@@ -826,11 +781,7 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   public void onDetachedFromWindow() {
     super.onDetachedFromWindow();
 
-    clearSessionWithBlurredEditor();
-    cancelPendingSoftInput();
-
     removeWindowInsetsListener(KEYBOARD_WINDOW_INSETS_LISTENER);
-    removeWindowInsetsListener(SOFT_INPUT_VISIBILITY_INSETS_LISTENER);
     if (mWindowInsetsListeners.isEmpty()) {
       detachWindowInsetsListener(getActivityFromContext(getContext()));
     }
@@ -875,30 +826,17 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
     super.onWindowFocusChanged(hasWindowFocus);
 
     if (!hasWindowFocus) {
-      cancelPendingSoftInput();
+      // The soft input is already hidden by the time the window is.
       final WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(this);
       mSoftInputVisibleOnWindowFocusLoss =
           insets != null && insets.isVisible(WindowInsetsCompat.Type.ime());
-      return;
     }
 
     // Only call setFocus(true) when the window gains focus. Any focus loss could be temporary
     // (e.g. due to auto-fill popups) and we don't want to call setFocus(false) in those cases.
     // Instead, we call setFocus(false) in onWindowVisibilityChanged.
-    if (mSession != null && isFocused()) {
+    if (mSession != null && hasWindowFocus && isFocused()) {
       mSession.setFocused(true);
-    }
-
-    final GeckoSession sessionWithBlurredEditor = mSessionWithBlurredEditor.get();
-    if (sessionWithBlurredEditor != null) {
-      sessionWithBlurredEditor.getTextInput().setShowSoftInputOnNextFocus(true);
-      mSessionWithPendingSoftInput = new WeakReference<>(sessionWithBlurredEditor);
-      // Only a soft input hidden after this point was dismissed by the user.
-      mSoftInputVisible = false;
-      removeCallbacks(mCancelPendingSoftInput);
-      postDelayed(mCancelPendingSoftInput, PENDING_SOFT_INPUT_TIMEOUT_MS);
-      // The system calls onCheckIsTextEditor() right after this returns.
-      post(mClearSessionWithBlurredEditor);
     }
   }
 
@@ -908,30 +846,11 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
 
     // We can be reasonably sure that the focus loss is not temporary, so call setFocus(false).
     if (mSession != null && visibility != View.VISIBLE && !hasWindowFocus()) {
-      rememberEditorBlurredByWindowHiding();
+      mSession
+          .getTextInput()
+          .setShowSoftInputOnNextFocus(mSoftInputVisibleOnWindowFocusLoss && isFocused());
       mSession.setFocused(false);
     }
-  }
-
-  private void rememberEditorBlurredByWindowHiding() {
-    if (mSoftInputVisibleOnWindowFocusLoss && mSession.getTextInput().isEditorFocused()) {
-      removeCallbacks(mClearSessionWithBlurredEditor);
-      mSessionWithBlurredEditor = new WeakReference<>(mSession);
-    }
-  }
-
-  private void clearSessionWithBlurredEditor() {
-    removeCallbacks(mClearSessionWithBlurredEditor);
-    mSessionWithBlurredEditor = new WeakReference<>(null);
-  }
-
-  private void cancelPendingSoftInput() {
-    removeCallbacks(mCancelPendingSoftInput);
-    final GeckoSession session = mSessionWithPendingSoftInput.get();
-    if (session != null) {
-      session.getTextInput().setShowSoftInputOnNextFocus(false);
-    }
-    mSessionWithPendingSoftInput = new WeakReference<>(null);
   }
 
   @Override
@@ -992,15 +911,6 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   }
 
   @Override
-  public boolean onCheckIsTextEditor() {
-    if (mSession != null) {
-      return mSession.getTextInput().isEditorFocused()
-          || mSession == mSessionWithBlurredEditor.get();
-    }
-    return mSessionWithBlurredEditor.get() != null;
-  }
-
-  @Override
   public InputConnection onCreateInputConnection(final EditorInfo outAttrs) {
     if (mSession == null) {
       return null;
@@ -1010,7 +920,6 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
 
   @Override
   public boolean onKeyPreIme(final int keyCode, final KeyEvent event) {
-    cancelPendingSoftInput();
     if (super.onKeyPreIme(keyCode, event)) {
       return true;
     }
@@ -1068,7 +977,9 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
   @Override
   public boolean onTouchEvent(final MotionEvent event) {
     if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-      cancelPendingSoftInput();
+      if (mSession != null) {
+        mSession.getTextInput().setShowSoftInputOnNextFocus(false);
+      }
       requestFocus();
     }
 

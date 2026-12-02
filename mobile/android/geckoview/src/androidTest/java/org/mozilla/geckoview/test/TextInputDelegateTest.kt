@@ -5,7 +5,6 @@ package org.mozilla.geckoview.test
 
 import android.content.ClipDescription
 import android.content.Context
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -26,7 +25,6 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.filters.MediumTest
 import androidx.test.platform.app.InstrumentationRegistry
 import org.hamcrest.Matchers.equalTo
-import org.hamcrest.Matchers.greaterThanOrEqualTo
 import org.hamcrest.Matchers.not
 import org.hamcrest.Matchers.notNullValue
 import org.junit.Assume.assumeThat
@@ -621,49 +619,20 @@ class TextInputDelegateTest : BaseSessionTest() {
         }
     }
 
-    @NullDelegate(Autofill.Delegate::class)
-    @Test
-    fun checkIsTextEditor() {
-        assumeThat("input only", id, equalTo("#input"))
-
-        activityRule.scenario.onActivity { activity ->
-            val view = activity.view
-            view.setSession(mainSession)
-            mainSession.textInput.view = view
-            view.requestFocus()
-
-            mainSession.loadTestPath(INPUTS_PATH)
-            mainSession.waitForPageStop()
-
-            assertThat("No editor is focused", view.onCheckIsTextEditor(), equalTo(false))
-
-            mainSession.evaluateJS("document.querySelector('#input').focus()")
-            UiThreadUtils.waitForCondition({ view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
-
-            mainSession.evaluateJS("document.querySelector('#input').blur()")
-            UiThreadUtils.waitForCondition({ !view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
-        }
-    }
-
     // For bug 2036659
     @NullDelegate(Autofill.Delegate::class)
     @Test
     fun restoreSoftInputAfterAppSwitch() {
         assumeThat("input only", id, equalTo("#input"))
-        assumeThat(
-            "The system restores the soft input",
-            Build.VERSION.SDK_INT,
-            greaterThanOrEqualTo(Build.VERSION_CODES.TIRAMISU),
-        )
 
         activityRule.scenario.onActivity { activity ->
             val view = focusInputWithSoftInput(activity)
-            val softInputCalls = countSoftInputCalls()
+            val softInputCalls = countSoftInputCalls(view)
 
             goHomeAndReturn(view)
 
             UiThreadUtils.waitForCondition(
-                { isSoftInputVisible(view) && view.onCheckIsTextEditor() && softInputCalls.shown >= 1 },
+                { isSoftInputVisible(view) && softInputCalls.shown >= 1 },
                 sessionRule.timeoutMillis,
             )
 
@@ -683,11 +652,6 @@ class TextInputDelegateTest : BaseSessionTest() {
     @Test
     fun restoreSoftInputAfterStaleInputConnection() {
         assumeThat("input only", id, equalTo("#input"))
-        assumeThat(
-            "The system restores the soft input",
-            Build.VERSION.SDK_INT,
-            greaterThanOrEqualTo(Build.VERSION_CODES.TIRAMISU),
-        )
 
         activityRule.scenario.onActivity { activity ->
             val view = focusInputWithSoftInput(activity)
@@ -703,7 +667,7 @@ class TextInputDelegateTest : BaseSessionTest() {
                 """
                     .trimIndent()
             )
-            val softInputCalls = countSoftInputCalls()
+            val softInputCalls = countSoftInputCalls(view)
 
             goHomeAndReturn(view) {
                 // Hiding the window blurs the editor, which hides the soft input.
@@ -716,7 +680,7 @@ class TextInputDelegateTest : BaseSessionTest() {
             view.onCreateInputConnection(EditorInfo())
 
             UiThreadUtils.waitForCondition(
-                { view.onCheckIsTextEditor() && softInputCalls.shown >= 1 },
+                { softInputCalls.shown >= 1 },
                 sessionRule.timeoutMillis,
             )
             assertThat("The soft input should not be hidden", softInputCalls.hidden, equalTo(hiddenCount))
@@ -734,11 +698,10 @@ class TextInputDelegateTest : BaseSessionTest() {
             val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(view.windowToken, 0)
             UiThreadUtils.waitForCondition({ !isSoftInputVisible(view) }, sessionRule.timeoutMillis)
-            val softInputCalls = countSoftInputCalls()
+            val softInputCalls = countSoftInputCalls(view)
 
             goHomeAndReturn(view)
 
-            UiThreadUtils.waitForCondition({ view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
             try {
                 UiThreadUtils.waitForCondition({ isSoftInputVisible(view) || softInputCalls.shown != 0 }, 2000)
             } catch (e: UiThreadUtils.TimeoutException) {}
@@ -753,16 +716,19 @@ class TextInputDelegateTest : BaseSessionTest() {
         var hidden = 0
     }
 
-    private fun countSoftInputCalls(): SoftInputCalls {
+    private fun countSoftInputCalls(view: View): SoftInputCalls {
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         val calls = SoftInputCalls()
         mainSession.delegateUntilTestEnd(
             object : TextInputDelegate {
                 override fun showSoftInput(session: GeckoSession) {
                     calls.shown++
+                    imm.showSoftInput(view, 0)
                 }
 
                 override fun hideSoftInput(session: GeckoSession) {
                     calls.hidden++
+                    imm.hideSoftInputFromWindow(view.windowToken, 0)
                 }
             }
         )
@@ -782,11 +748,12 @@ class TextInputDelegateTest : BaseSessionTest() {
         mainSession.waitForPageStop()
 
         mainSession.evaluateJS("document.querySelector('#input').focus()")
-        UiThreadUtils.waitForCondition({ view.onCheckIsTextEditor() }, sessionRule.timeoutMillis)
 
         val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.showSoftInput(view, 0)
-        UiThreadUtils.waitForCondition({ isSoftInputVisible(view) }, sessionRule.timeoutMillis)
+        UiThreadUtils.waitForCondition(
+            { isSoftInputVisible(view) || !imm.showSoftInput(view, 0) && false },
+            sessionRule.timeoutMillis,
+        )
         return view
     }
 

@@ -91,7 +91,7 @@ import org.mozilla.geckoview.SessionTextInput.EditableListener.IMEState;
   // Parent process child used as a default for key events.
   /* package */ IGeckoEditableChild mDefaultChild; // Used by IC thread.
   // Parent or content process child that has the focus.
-  /* package */ volatile IGeckoEditableChild mFocusedChild; // Used by IC and UI
+  /* package */ IGeckoEditableChild mFocusedChild; // Used by IC thread.
   /* package */ IBinder mFocusedToken; // Used by Gecko/binder thread.
   /* package */ SessionTextInput.EditableListener mListener;
 
@@ -103,7 +103,7 @@ import org.mozilla.geckoview.SessionTextInput.EditableListener.IMEState;
   private boolean mSuppressKeyUp; // Used by IC thread
 
   @IMEState
-  private volatile int mIMEState = // Used by IC and UI
+  private int mIMEState = // Used by IC thread.
       SessionTextInput.EditableListener.IME_STATE_DISABLED;
 
   private String mIMETypeHint = ""; // Used by IC/UI thread.
@@ -158,9 +158,10 @@ import org.mozilla.geckoview.SessionTextInput.EditableListener.IMEState;
 
   private HideSoftInputTask mHideSoftInputTask;
 
-  // Whether the next toggle should show the soft input even without a user action, because the
-  // system restores the soft input before Gecko restores the editor's focus.
-  private volatile boolean mShowSoftInputOnNextFocus;
+  // Whether the next toggle for a focused editor should show the soft input even without a user
+  // action, because the editor was blurred by hiding the window while the soft input was visible.
+  // Used by UI thread.
+  private boolean mShowSoftInputOnNextFocus;
 
   // Prevent showSoftInput and hideSoftInput from being called multiple times in a row,
   // including reentrant calls on some devices. Used by UI/IC thread.
@@ -2129,11 +2130,6 @@ import org.mozilla.geckoview.SessionTextInput.EditableListener.IMEState;
     toggleSoftInput(/* force */ false, state);
   }
 
-  /* package */ boolean isEditorFocused() {
-    return mFocusedChild != null
-        && mIMEState != SessionTextInput.EditableListener.IME_STATE_DISABLED;
-  }
-
   /* package */ void setShowSoftInputOnNextFocus(final boolean show) {
     mShowSoftInputOnNextFocus = show;
   }
@@ -2186,9 +2182,7 @@ import org.mozilla.geckoview.SessionTextInput.EditableListener.IMEState;
                   ((flags & SessionTextInput.EditableListener.IME_FLAG_USER_ACTION) != 0);
               final boolean isDisabled =
                   state == SessionTextInput.EditableListener.IME_STATE_DISABLED;
-              final boolean isRestoring = mShowSoftInputOnNextFocus && !isDisabled && isFocused;
-              // A toggle for an editor blurred before the window was hidden can still arrive
-              // after the window regained focus.
+              final boolean isRestoring = mShowSoftInputOnNextFocus && !isDisabled;
               if (!isDisabled) {
                 mShowSoftInputOnNextFocus = false;
               }

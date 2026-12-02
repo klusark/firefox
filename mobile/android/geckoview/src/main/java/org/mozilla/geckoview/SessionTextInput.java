@@ -271,10 +271,6 @@ public final class SessionTextInput {
     mEditable = new GeckoEditable(session);
   }
 
-  /* package */ boolean isEditorFocused() {
-    return mEditable.isEditorFocused();
-  }
-
   /* package */ void setShowSoftInputOnNextFocus(final boolean show) {
     mEditable.setShowSoftInputOnNextFocus(show);
   }
